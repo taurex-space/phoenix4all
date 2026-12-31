@@ -22,3 +22,4 @@ for model in models:
 
 with open("svo_dataset.json", "w") as f:
     json.dump(json_zip(data_set), f)
+    f.write("\n")
