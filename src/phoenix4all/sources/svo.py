@@ -1,9 +1,11 @@
 import pathlib
+import re
 import urllib.parse as urlparse
 from dataclasses import dataclass
 from typing import Optional
 
 import bs4
+import numpy as np
 import requests
 from astropy import units as u
 
@@ -42,6 +44,13 @@ valid_models = [
 ]
 
 
+# Some models label their columns differently
+HEADER_ALIASES = {"Log(g)": "Logg", "[alpha/Fe]": "Alpha"}
+
+# SVO labels these as flux, but they are 1/pi of sigma*T^4 and of Kurucz2003 for the same star
+PER_STERADIAN_MODELS = {"coelho_highres", "coelho_sed"}
+
+
 @dataclass
 class SVOModel:
     id: str
@@ -74,10 +83,8 @@ def convert_filename_to_datafile(filepath: pathlib.Path, model_id: str) -> Optio
     Returns:
         A PhoenixDataFile object or None if parsing fails.
     """
-    import re
-
     filename = filepath.name
-    pattern = rf"svo_{re.escape(model_id)}_T(?P<teff>\d{{5}})_g(?P<logg>-?\d+\.\d{{2}})_m(?P<feh>[+-]?\d+\.\d{{2}})_a(?P<alpha>[+-]?\d+\.\d{{2}})\.txt"
+    pattern = rf"svo_{re.escape(model_id)}_T(?P<teff>\d{{5,}})_g(?P<logg>-?\d+\.\d{{2}})_m(?P<feh>[+-]?\d+\.\d{{2}})_a(?P<alpha>[+-]?\d+\.\d{{2}})\.txt"
     match = re.match(pattern, pathlib.Path(filename).name)
     if not match:
         return None
@@ -122,12 +129,9 @@ def list_available_models(
 ) -> list[SVOModel]:
     if path:
         path = pathlib.Path(path)
-        files = path.glob("svo_*.txt")
-        svomodels = []
-        for f in files:
-            model = f.name.split("_")[1]
-            svomodels.append(SVOModel(model, model))
-        return svomodels
+        # Model ids can contain underscores, so take everything up to the temperature
+        matches = [re.match(r"svo_(.+)_T\d{5,}_g", f.name) for f in path.glob("svo_*.txt")]
+        return [SVOModel(model, model) for model in sorted({m.group(1) for m in matches if m})]
 
     index_path = urlparse.urljoin(base_url, "index.php")
     # Add to query models=cond00
@@ -154,7 +158,7 @@ def _determine_property_indicies(soup: bs4.BeautifulSoup) -> dict[str, int]:
 
     for idx, tr in enumerate(trs):
         text = tr.text.strip()
-        indices[text] = idx
+        indices[HEADER_ALIASES.get(text, text)] = idx
 
     return indices
 
@@ -209,7 +213,9 @@ def list_datasets_from_url(model_id: str, base_url: str = BASE_URL) -> list[Phoe
     trs = soup.find_all("tr")
     datasets = []
     for tr in trs:
-        dataset = _parse_data_row(tr, indices)
+        if tr.find("tr"):
+            continue  # layout row wrapping the whole results table
+        dataset = _parse_data_row(tr, indices, base_url)
         if dataset:
             datasets.append(dataset)
     return datasets
@@ -379,13 +385,12 @@ class SVOSource(PhoenixSource):
             ValueError: If an unknown interpolation mode is provided.
         """
         base_url = base_url or BASE_URL
-        super().__init__(path=path, interpolation_mode=interpolation_mode, base_url=base_url, model_name=model_name)
-
-        self.allowed_models = [
-            model.id for model in list_available_models(no_cache=True, base_url=self.base_url, path=path)
-        ]
         if model_name is None:
-            model_name = self.allowed_models[0]
+            models = list_available_models(base_url=base_url, path=path)
+            if not models:
+                raise NoAvailableDataError
+            model_name = models[0].id
+        super().__init__(path=path, interpolation_mode=interpolation_mode, base_url=base_url, model_name=model_name)
 
         self.data_files = list_available_dataset(model_id=model_name, path=path, base_url=base_url)
         self.boundaries_cache = self.boundaries()
@@ -417,7 +422,10 @@ class SVOSource(PhoenixSource):
         return self.data_files
 
     def load_file(self, dataset: PhoenixDataFile) -> tuple[u.Quantity, u.Quantity]:
-        return load_file(dataset)
+        wavelength, flux = load_file(dataset)
+        if self.model_name in PER_STERADIAN_MODELS:
+            flux = flux * np.pi
+        return wavelength, flux
 
     @classmethod
     def list_available_models(
@@ -467,6 +475,9 @@ class SVOSource(PhoenixSource):
         output_dir = pathlib.Path(output_dir)
         if mkdir and not output_dir.exists():
             output_dir.mkdir(parents=True, exist_ok=True)
+
+        if model_name is None:
+            model_name = cls.list_available_models(base_url=base_url)[0].id
 
         return download_model(
             output_dir,

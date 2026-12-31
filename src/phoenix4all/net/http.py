@@ -44,6 +44,11 @@ class FetchListingError(Exception):
     pass
 
 
+class DownloadError(Exception):
+    def __init__(self, failed: list[str]):
+        super().__init__(f"Failed to download {len(failed)} file(s): {', '.join(map(str, failed))}")
+
+
 class ColumnDetectionError(Exception):
     def __init__(self):
         super().__init__("Unable to detect table columns number in the directory listing.")
@@ -187,15 +192,11 @@ def parse(soup):  # noqa: C901
                         status += 1
                     elif heads[status] == "size":
                         sizestr = td.get_text().strip().replace(",", "")
-                        file_size = human2bytes(match.group(0).replace(" ", "")) if match else None
-                        file_size = (
-                            int(td.get("data-sort-value"))
-                            if file_size is None and td.get("data-sort-value")
-                            else file_size
-                        )
-                        if file_size is None:
-                            match = RE_FILESIZE.match(sizestr)
-                            file_size = human2bytes(match.group(0).replace(" ", "")) if match else None
+                        match = RE_FILESIZE.match(sizestr)
+                        if match and match.group(0) != "-":
+                            file_size = human2bytes(match.group(0).replace(" ", ""))
+                        elif td.get("data-sort-value"):
+                            file_size = int(td["data-sort-value"])
                         status += 1
                     elif heads[status] == "description":
                         file_desc = file_desc or "".join(map(str, td.children)).strip(" \t\n\r\x0b\x0c\xa0") or None
@@ -299,6 +300,8 @@ def download_to_directory(
         requests_kwargs: Additional keyword arguments to pass to requests.get().
     Returns:
         A list of pathlib.Path objects representing the downloaded files.
+    Raises:
+        DownloadError: If any file failed. Files that did download are kept.
     """
     from pypdl import Pypdl
 
@@ -313,11 +316,15 @@ def download_to_directory(
     #     else zip(files, output_paths)
     # )
 
-    tasks = [{"url": url, "file_path": str(path)} for url, path in zip(files, output_paths)]
+    # One file can hold several models, so only fetch each once
+    tasks = [{"url": url, "file_path": str(path)} for url, path in dict.fromkeys(zip(files, output_paths))]
 
     dl = Pypdl(max_concurrent=max_concurrent, allow_reuse=True)
-    future = dl.start(tasks=tasks, block=True, display=True)
+    future = dl.start(tasks=tasks, block=True, display=progress)
+    failed = list(dl.failed)
     dl.shutdown()
+    if failed:
+        raise DownloadError(failed)
 
     downloaded_files = [pathlib.Path(f[1].path) for f in future]
     # for file_url, output_path in files:

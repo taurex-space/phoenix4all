@@ -192,10 +192,8 @@ def download_model(
         files_to_download.append(dataset.filename)
         output_path_for_file.append(local_dir)
 
-    _log.info("Downloading files:", files_to_download)
-    print(files_to_download)
-    print(output_path_for_file)
-    return download_to_directory(files_to_download, output_path_for_file, progress=progress)
+    _log.info("Downloading files: %s", files_to_download)
+    return download_to_directory(files_to_download, output_path_for_file, progress=progress, includes_filename=False)
 
     # phoenix.download_model(output_path=output_path, teff=dataset.teff, logg=dataset.logg,
     #                        feh=dataset.feh, alpha=dataset.alpha, base_url=base_url)
@@ -236,7 +234,7 @@ class SynphotSource(PhoenixSource):
         # Use minimum temperature model to get wavelength grid
         # Not sure if theres a more elegant way of doing it
         self.wavelength_grid = self.spectrum(
-            teff=self.boundaries_cache["teff"][0], logg=0.0, feh=0.0, alpha=0.0, bounds_error=True
+            teff=self.boundaries_cache["teff"][0], logg=0.0, feh=0.0, alpha=0.0, bounds_error=False
         )[0]
 
     @classmethod

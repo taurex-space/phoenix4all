@@ -61,7 +61,7 @@ wavelength, flux = get_spectrum(
     feh=0.0,
     alpha=0.0,
     source='svo',
-    model='bt-dusty',  # Specify the model name
+    model_name='bt-dusty',  # Specify the model name
 )
 print(wavelength, flux)
 ```
@@ -222,7 +222,7 @@ radius= 1.0
 # All optional but these are the defaults
 distance= 1
 mass= 1.0
-metallicity= 1.0
+metallicity= 1.0 # In solar units, so 1.0 is [Fe/H] = 0
 alpha= 0.0
 source="svo"
 interpolation_mode = linear

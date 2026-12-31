@@ -111,7 +111,7 @@ def load_wavelength_grid(path: Optional[str] = None, url: Optional[str] = None) 
     """
 
     local_path = pathlib.Path(path) if path else None
-    local_path = local_path / "WAVE_{BASE_MODEL}.fits" if local_path else None
+    local_path = local_path / f"WAVE_{BASE_MODEL}.fits" if local_path else None
     url = url or urllib.parse.urljoin(BASE_URL, f"WAVE_{BASE_MODEL}.fits")
     local_path = download_file(url, pkgname="phoenix4all", cache=True) if local_path is None else local_path
     from astropy.io import fits
@@ -257,7 +257,7 @@ def download_model(
 
     _log.info("Downloading files: %s", files_to_download)
 
-    return download_to_directory(files_to_download, output_path_for_file, progress=progress)
+    return download_to_directory(files_to_download, output_path_for_file, progress=progress, includes_filename=False)
 
 
 class HiResFitsSource(PhoenixSource):
