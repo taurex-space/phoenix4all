@@ -70,6 +70,34 @@ def construct_phoenix_dataframe(datafile_list: list[PhoenixDataFile]) -> pd.Data
     return df
 
 
+def _bracket(values: pd.Series, target: float) -> list[float]:
+    """Return the grid values either side of target: one if it is on the grid or outside its range, otherwise two."""
+    below, above = values[values <= target], values[values >= target]
+    return sorted({*([below.max()] if len(below) else []), *([above.min()] if len(above) else [])})
+
+
+def _select_bracket(df: pd.DataFrame, targets: list[tuple[str, float]]) -> pd.DataFrame:
+    # Bracket each parameter within the branch chosen so far, as grids do not have every combination of parameters.
+    if not targets:
+        return df
+    (param, target), *rest = targets
+    return pd.concat([_select_bracket(df[df[param] == v], rest) for v in _bracket(df[param], target)])
+
+
+def _bracket_weights(df: pd.DataFrame, targets: list[tuple[str, float]]) -> dict:
+    # Each branch's weights sum to 1, so the total does too, even where the grid has gaps.
+    if not targets:
+        return {df.index[0]: 1.0}  # models listed twice at one grid point must only count once
+    (param, target), *rest = targets
+    bracket = _bracket(df[param], target)
+    upper = (target - bracket[0]) / (bracket[1] - bracket[0]) if len(bracket) == 2 else 0.0
+    return {
+        idx: branch_weight * weight
+        for value, branch_weight in zip(bracket, (1 - upper, upper))
+        for idx, weight in _bracket_weights(df[df[param] == value], rest).items()
+    }
+
+
 @debug_function
 def find_nearest_points(df: pd.DataFrame, teff: int, logg: float, feh: float, alpha: float = 0.0) -> pd.DataFrame:
     """Find the nearest grid points in the DataFrame to the specified parameters.
@@ -84,52 +112,7 @@ def find_nearest_points(df: pd.DataFrame, teff: int, logg: float, feh: float, al
         DataFrame with the nearest grid points and their filenames.
 
     """
-    # Since there will be multiple temperatures, we will progressively filter the DataFrame
-
-    tvalues = df["teff"].unique()
-    tclosest = tvalues[np.abs(tvalues - teff).argsort()[:2]]  # Get two closest temperatures
-    if np.any(tclosest == teff):
-        tclosest = np.array([teff])  # If exact match, only keep that
-    df_t = df.loc[df["teff"].isin(tclosest)]
-
-    gvalues = df_t["logg"].unique()
-    gclosest = gvalues[np.abs(gvalues - logg).argsort()[:2]]  # Get two closest logg values
-    if np.any(gclosest == logg):
-        gclosest = np.array([logg])  # If exact match, only keep that
-    df_g = df_t.loc[df_t["logg"].isin(gclosest)]
-    # Now filter by feh
-    fvalues = df_g["feh"].unique()
-    fclosest = fvalues[np.abs(fvalues - feh).argsort()[:2]]  # Get two closest feh values
-    if np.any(fclosest == feh):
-        fclosest = np.array([feh])  # If exact match, only keep that
-    df_f = df_g.loc[df_g["feh"].isin(fclosest)]
-    # Finally filter by alpha
-    avals = df_f["alpha"].unique()
-    aclosest = avals[np.abs(avals - alpha).argsort()[:2]]  # Get two closest alpha values
-    if np.any(aclosest == alpha):
-        aclosest = np.array([alpha])  # If exact match, only keep that
-    df_a = df_f.loc[df_f["alpha"].isin(aclosest)]
-    return df_a
-
-    # Now filter by logg
-    # gvalues = df_t.index.get_level_values("logg").unique()
-    # gclosest = gvalues[np.abs(gvalues - logg).argsort()[:2]]  # Get two closest logg values
-    # if np.any(gclosest == logg):
-    #     gclosest = np.array([logg])  # If exact match, only keep that
-    # df_g = df_t.loc[df_t.index.get_level_values("logg").isin(gclosest)]
-    # # Now filter by feh
-    # fvalues = df_g.index.get_level_values("feh").unique()
-    # fclosest = fvalues[np.abs(fvalues - feh).argsort()[:2]]  # Get two closest feh values
-    # if np.any(fclosest == feh):
-    #     fclosest = np.array([feh])  # If exact match, only keep that
-    # df_f = df_g.loc[df_g.index.get_level_values("feh").isin(fclosest)]
-    # # Finally filter by alpha
-    # avals = df_f.index.get_level_values("alpha").unique()
-    # aclosest = avals[np.abs(avals - alpha).argsort()[:2]]  # Get two closest alpha values
-    # if np.any(aclosest == alpha):
-    #     aclosest = np.array([alpha])  # If exact match, only keep that
-    # df_a = df_f.loc[df_f.index.get_level_values("alpha").isin(aclosest)]
-    # return df_a
+    return _select_bracket(df, [("teff", teff), ("logg", logg), ("feh", feh), ("alpha", alpha)])
 
 
 @debug_function
@@ -151,38 +134,7 @@ def compute_weights(
     Returns:
         Dataframe with an additional 'weight' column for interpolation.
     """
-    # Extract the unique values for each parameter
-    teff_vals = sorted(nearest_df["teff"].unique())
-    logg_vals = sorted(nearest_df["logg"].unique())
-    feh_vals = sorted(nearest_df["feh"].unique())
-    alpha_vals = sorted(nearest_df["alpha"].unique())
-
-    target_point = [teff, logg, feh, alpha]
-
-    t = []
-    for param_val, param_values in zip(target_point, [teff_vals, logg_vals, feh_vals, alpha_vals]):
-        if len(param_values) == 1:
-            t.append(0.0)
-        else:
-            lower, upper = min(param_values), max(param_values)
-            t_val = (param_val - lower) / (upper - lower)
-            t.append(t_val)
-    t_teff, t_logg, t_feh, t_alpha = t
-
-    weights = {}
-    for idx, row in nearest_df.iterrows():
-        idx_i = teff_vals.index(row["teff"])
-        idx_j = logg_vals.index(row["logg"])
-        idx_k = feh_vals.index(row["feh"])
-        idx_l = alpha_vals.index(row["alpha"])
-
-        weight = (
-            ((1 - t_teff) if idx_i == 0 else t_teff if len(teff_vals) > 1 else 1)
-            * ((1 - t_logg) if idx_j == 0 else t_logg if len(logg_vals) > 1 else 1)
-            * ((1 - t_feh) if idx_k == 0 else t_feh if len(feh_vals) > 1 else 1)
-            * ((1 - t_alpha) if idx_l == 0 else t_alpha if len(alpha_vals) > 1 else 1)
-        )
-        weights[idx] = weight
+    weights = _bracket_weights(nearest_df, [("teff", teff), ("logg", logg), ("feh", feh), ("alpha", alpha)])
 
     nearest_df = nearest_df.copy()
     weighted_datafile = []
@@ -284,7 +236,7 @@ def filter_parameter(df: pd.DataFrame, param: str, value: FilterType) -> pd.Data
     Returns:
         Filtered DataFrame.
     """
-    if value == "all" or value is None:
+    if value is None or (isinstance(value, str) and value == "all"):
         return df
     elif isinstance(value, (tuple, list, np.ndarray)) and len(value) == 2:
         return df[df[param].between(value[0], value[1])]
@@ -325,9 +277,10 @@ class PhoenixSource(abc.ABC):
             ValueError: If an unknown interpolation mode is provided.
 
         """
-        self.interpolation_mode = interpolation_mode
-        if interpolation_mode not in InterpolationMode:
-            raise UnknownInterpolationModeError(interpolation_mode)
+        try:
+            self.interpolation_mode = InterpolationMode(interpolation_mode)
+        except ValueError:
+            raise UnknownInterpolationModeError(interpolation_mode) from None
 
         self.base_url = base_url
         self.model_name = model_name
@@ -372,7 +325,10 @@ class PhoenixSource(abc.ABC):
         logg = (9999999, -9999999)
         feh = (9999999, -9999999)
         alpha = (9999999, -9999999)
-        for datafile in self.list_available_files():
+        datafiles = self.list_available_files()
+        if not datafiles:
+            raise NoAvailableDataError
+        for datafile in datafiles:
             teff = (min(teff[0], datafile.teff), max(teff[1], datafile.teff))
             logg = (min(logg[0], datafile.logg), max(logg[1], datafile.logg))
             feh = (min(feh[0], datafile.feh), max(feh[1], datafile.feh))
@@ -452,7 +408,7 @@ class PhoenixSource(abc.ABC):
         self.boundaries_cache = boundaries
 
         # Temeperature check first
-        if teff < boundaries["teff"][0] or (teff > boundaries["teff"][1] and use_planck):
+        if use_planck and (teff < boundaries["teff"][0] or teff > boundaries["teff"][1]):
             # We need to get a wavelength grid to return
             # Replace this with a more appropriate wavelength grid if needed
             # possibly based on the nearest model or loading it beforehand

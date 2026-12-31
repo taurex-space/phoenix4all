@@ -1,3 +1,4 @@
+import math
 import typing as t
 
 import numpy as np
@@ -49,8 +50,6 @@ class Phoenix4AllStar(Star):
     @property
     def logg(self):
         if self.logg_value is None:
-            import math
-
             import astropy.units as u
             from astropy.constants import G
 
@@ -79,8 +78,16 @@ class Phoenix4AllStar(Star):
 
         """
 
+        if self.metallicity <= 0:
+            msg = f"metallicity is in solar units (1.0 = solar) and must be positive, got {self.metallicity}"
+            raise ValueError(msg)
+
         wlgrid, sed = get_spectrum(
-            teff=self.temperature, logg=self.logg, feh=self.metallicity, alpha=self.alpha, **self.get_spectrum_params
+            teff=self.temperature,
+            logg=self.logg,
+            feh=math.log10(self.metallicity),
+            alpha=self.alpha,
+            **self.get_spectrum_params,
         )
 
         native_wlgrid = 10000 / wngrid[::-1]
